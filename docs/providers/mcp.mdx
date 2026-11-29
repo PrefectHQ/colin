@@ -68,6 +68,12 @@ args = ["mcp-server-github"]
 env = { GITHUB_TOKEN = "${GITHUB_TOKEN}" }
 ```
 
+Subprocess stderr is captured for the lifetime of the connection so server logs
+do not interrupt Colin's progress display. Successful connections leave no log
+file behind. If the connection or a provider operation fails, the error includes
+the last 4096 bytes of captured stderr to help diagnose the failure. MCP protocol
+traffic on stdin/stdout continues normally.
+
 ### Remote Servers
 
 HTTP and SSE servers connect over the network instead of spawning a local process:
