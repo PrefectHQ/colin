@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import ExitStack, asynccontextmanager, nullcontext
+from tempfile import TemporaryFile
 from typing import Any, ClassVar
 
 from fastmcp import Client
-from fastmcp.mcp_config import MCPConfig, RemoteMCPServer, StdioMCPServer
+from fastmcp.client.transports import StdioTransport
+from fastmcp.mcp_config import RemoteMCPServer, StdioMCPServer
 from mcp.types import Tool
 from pydantic import TypeAdapter, validate_call
 from typing_extensions import Self
@@ -140,21 +143,35 @@ class MCPProvider(Provider):
         """Manage MCP client lifecycle."""
         if self._server is None:
             raise RuntimeError("MCPProvider not configured - use from_config()")
-        mcp_config = MCPConfig(mcpServers={self._connection: self._server})
-        try:
-            async with Client(mcp_config) as client:
-                self._client = client
-                yield
-        except Exception as e:
-            # Provide helpful context for connection failures
-            server_info = self._format_server_info()
-            raise RuntimeError(
-                f"Failed to connect to MCP server '{self._connection}'\n"
-                f"  {server_info}\n"
-                f"  Error: {e}"
-            ) from None
-        finally:
-            self._client = None
+        with ExitStack() as stack:
+            server_log = None
+            try:
+                transport = self._server.to_transport()
+                if isinstance(transport, StdioTransport):
+                    server_log = stack.enter_context(
+                        TemporaryFile(mode="w+t", encoding="utf-8", errors="replace")
+                    )
+                    transport.log_file = server_log
+                async with Client(transport) as client:
+                    self._client = client
+                    yield
+            except Exception as e:
+                # Keep subprocess diagnostics available without interrupting the display.
+                diagnostic = ""
+                if server_log is not None:
+                    server_log.seek(0, os.SEEK_END)
+                    server_log.seek(max(0, server_log.tell() - 4096))
+                    output = server_log.read().strip()
+                    if output:
+                        diagnostic = f"\n  Server stderr (last 4096 bytes):\n{output}"
+                server_info = self._format_server_info()
+                raise RuntimeError(
+                    f"Failed to connect to MCP server '{self._connection}'\n"
+                    f"  {server_info}\n"
+                    f"  Error: {e}{diagnostic}"
+                ) from None
+            finally:
+                self._client = None
 
     def _format_server_info(self) -> str:
         """Format server connection info for error messages."""

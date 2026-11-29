@@ -5,6 +5,10 @@ issues at module load time (mcp.py -> compiler.cache -> compiler.__init__ ->
 compiler.engine -> providers.manager -> mcp.py).
 """
 
+import sys
+from pathlib import Path
+from typing import Any
+
 import pytest
 
 from colin.providers.mcp_types import (
@@ -36,6 +40,57 @@ class TestMCPProvider:
         provider = MCPProvider.from_config("linear", {"command": "npx", "args": ["@linear/mcp"]})
 
         assert provider.namespace == "mcp"
+
+    async def test_stdio_stderr_does_not_interrupt_console(
+        self, MCPProvider: Any, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    ) -> None:
+        server = tmp_path / "noisy_server.py"
+        server.write_text(
+            "import sys\n"
+            "from fastmcp import FastMCP\n"
+            "print('noisy-server-diagnostic', file=sys.stderr, flush=True)\n"
+            "server = FastMCP('noisy')\n"
+            "@server.resource('test://hello')\n"
+            "def hello() -> str:\n"
+            "    return 'hello'\n"
+            "server.run(transport='stdio', show_banner=False)\n",
+            encoding="utf-8",
+        )
+        provider = MCPProvider.from_config(
+            "noisy", {"command": sys.executable, "args": [str(server)]}
+        )
+
+        async with provider.lifespan():
+            resource = await provider.resource("test://hello", watch=False)
+            assert resource.content == "hello"
+
+        captured = capfd.readouterr()
+        assert "noisy-server-diagnostic" not in captured.out + captured.err
+        assert provider._client is None
+
+    @pytest.mark.parametrize("prefix", ["", "é" * 3000])
+    async def test_stdio_startup_failure_retains_captured_diagnostic(
+        self, MCPProvider: Any, tmp_path: Path, capfd: pytest.CaptureFixture[str], prefix: str
+    ) -> None:
+        server = tmp_path / "broken_server.py"
+        server.write_text(
+            f"import sys\nprint({prefix + 'startup-diagnostic'!r}, file=sys.stderr, flush=True)\n"
+            "sys.exit(2)\n",
+            encoding="utf-8",
+        )
+        provider = MCPProvider.from_config(
+            "broken", {"command": sys.executable, "args": [str(server)]}
+        )
+
+        with pytest.raises(RuntimeError, match="startup-diagnostic") as error:
+            async with provider.lifespan():
+                pass
+
+        if prefix:
+            assert prefix not in str(error.value)
+        captured = capfd.readouterr()
+        assert "startup-diagnostic" not in captured.out + captured.err
+        assert provider._client is None
 
     def test_creates_with_remote_server(self, MCPProvider) -> None:
         """Create provider with remote server config."""
