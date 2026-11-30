@@ -83,6 +83,29 @@ colin run -q
 
 In quiet mode, Colin only outputs errors. Use this in scripts or CI environments where you only care about success or failure.
 
+### Copy to Clipboard
+
+Use `--copy` to compile your project and copy its published outputs to the system clipboard:
+
+```bash
+colin run --copy
+```
+
+Paste the result into an AI assistant to provide the compiled context. Each output has a path and a content boundary:
+
+```xml
+<documents>
+<document path="context/overview.md">Compiled overview...</document>
+<document path="context/api.md">Compiled API context...</document>
+</documents>
+```
+
+The XML includes cached outputs and published `{% file %}` outputs. Private documents, private file outputs, unrelated files, and manifests are excluded. XML characters in paths and content are escaped.
+
+Normal output files are still written. Combine `--copy` with `--quiet`, `--ephemeral`, or `--output` as needed. If there are no published outputs, Colin reports an error and leaves the clipboard unchanged.
+
+Clipboard access requires a desktop session. On Linux, install a clipboard tool such as `xclip` or `xsel`. If copying fails, the command exits with an error and the compiled files remain available.
+
 ### Output Override
 
 The `--output` flag overrides the output directory from `colin.toml`:
