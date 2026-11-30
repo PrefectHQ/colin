@@ -36,6 +36,7 @@ from colin.api.project import (
     get_stale_files_from_output,
     load_project,
 )
+from colin.cli._clipboard import copy_outputs
 from colin.compiler.state import CompilationState, OperationState, Status
 from colin.exceptions import MultipleCompilationErrors, ProjectNotInitializedError
 
@@ -399,6 +400,7 @@ async def run(
     ephemeral: Annotated[bool, cyclopts.Parameter(name=["--ephemeral"])] = False,
     quiet: Annotated[bool, cyclopts.Parameter(name=["-q", "--quiet"])] = False,
     no_banner: Annotated[bool, cyclopts.Parameter(name=["--no-banner"])] = False,
+    copy: Annotated[bool, cyclopts.Parameter(name=["--copy"])] = False,
     var: Annotated[list[str], cyclopts.Parameter(name=["--var"])] = [],
 ) -> None:
     """Compile and run all models.
@@ -411,6 +413,7 @@ async def run(
         ephemeral: Don't write to .colin/ directory (for testing, CI, one-off runs).
         quiet: Hide progress display, show only final results.
         no_banner: Hide the Colin logo banner.
+        copy: Copy published outputs to the clipboard as XML after compilation.
         var: Variable overrides in key=value format (can be repeated).
     """
     # Parse --var key=value pairs into dict
@@ -462,6 +465,8 @@ async def run(
                         err_console.print(
                             f"[dim]Cleaned {n} stale {_plural(n, 'file', 'files')}[/]"
                         )
+            if copy:
+                copy_outputs(result.manifest, output_dir)
             return
 
         # Print banner (includes project info) before starting
@@ -492,6 +497,12 @@ async def run(
                     console.print()
                     n = len(removed)
                     console.print(f"[dim]Cleaned {n} stale {_plural(n, 'file', 'files')}[/]")
+
+        if copy:
+            count = copy_outputs(result.manifest, output_dir)
+            console.print(
+                f"[green]Copied {count} {_plural(count, 'document', 'documents')} to clipboard[/]"
+            )
 
     except MultipleCompilationErrors as e:
         err_console.print("\n[red bold]Compilation failed[/]\n")
