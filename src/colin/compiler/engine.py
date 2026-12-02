@@ -17,6 +17,7 @@ from jinja2 import TemplateSyntaxError, nodes
 from colin.compiler.cache import set_used_cache_keys
 from colin.compiler.graph import DependencyGraph
 from colin.compiler.jinja_env import create_jinja_environment
+from colin.compiler.project_macros import ProjectMacro, macro_definitions, read_macro_sources
 from colin.compiler.renderer import TemplateRenderer
 from colin.compiler.state import CompilationState, OperationState
 from colin.exceptions import MultipleCompilationErrors
@@ -457,6 +458,10 @@ class CompileEngine:
             return documents
 
         for path in self.config.model_path.rglob("*.md"):
+            # The shared library is source for templates, never an output model,
+            # even when model-path is the project root.
+            if path.is_relative_to(self.config.project_root / "macros"):
+                continue
             # Skip files in nested projects (directories with colin.toml)
             if self._is_in_nested_project(path):
                 continue
@@ -511,6 +516,14 @@ class CompileEngine:
         # Hash the FULL content (including frontmatter) for change detection
         # This ensures changes to colin.output, colin.private, etc. invalidate cache
         source_hash = hashlib.sha256(content.encode()).hexdigest()[:16]
+        if colin_config.template:
+            macros = read_macro_sources(self.config.project_root)
+            if macros:
+                # Macro definitions are shared template source. Changes to the
+                # library invalidate both auto and always-cached models.
+                source_hash = hashlib.sha256(
+                    json.dumps([content, macros], sort_keys=True).encode()
+                ).hexdigest()[:16]
 
         return ColinDocument(
             uri=uri,
@@ -543,11 +556,13 @@ class CompileEngine:
         # Use full environment with extensions so {% llm %} etc. are recognized
         env = create_jinja_environment()
 
+        macros = macro_definitions(env, read_macro_sources(self.config.project_root))
+
         for doc in documents:
             # 1. Extract static refs from AST
             try:
                 ast = env.parse(doc.template_content)
-                refs = self._extract_refs_from_ast(ast)
+                refs = self._extract_refs_from_ast(ast, macros)
                 for ref_uri in refs:
                     # Normalize ref URIs to match document URIs (project://...)
                     normalized_ref = self._normalize_uri(ref_uri, output_path_to_uri)
@@ -606,7 +621,9 @@ class CompileEngine:
         # Not found - construct URI anyway (will fail at compile time)
         return f"project://{ref_target}"
 
-    def _extract_refs_from_ast(self, ast: nodes.Template) -> list[str]:
+    def _extract_refs_from_ast(
+        self, ast: nodes.Template, macros: dict[str, ProjectMacro] | None = None
+    ) -> list[str]:
         """Extract ref() URIs from Jinja AST.
 
         Refs with allow_stale=True are excluded since they don't create
@@ -619,9 +636,21 @@ class CompileEngine:
             List of ref URIs found in the template (excluding allow_stale refs).
         """
         refs: list[str] = []
+        visited_macros: set[int] = set()
+        local_macros = {node.name for node in ast.find_all(nodes.Macro)}
 
-        def visit(node: nodes.Node) -> None:
+        def visit(node: nodes.Node, scope: dict[str, nodes.Macro] | None = None) -> None:
             if isinstance(node, nodes.Call):
+                if isinstance(node.node, nodes.Name) and macros:
+                    name = node.node.name
+                    target = scope.get(name) if scope else None
+                    target_scope = scope
+                    if target is None and name in macros and (scope or name not in local_macros):
+                        definition = macros[name]
+                        target, target_scope = definition.node, definition.local_macros
+                    if target is not None and id(target) not in visited_macros:
+                        visited_macros.add(id(target))
+                        visit(target, target_scope)
                 # Check for ref('uri') pattern
                 if isinstance(node.node, nodes.Name) and node.node.name == "ref":
                     # Check for allow_stale=True - if set, don't add ordering edge
@@ -639,7 +668,7 @@ class CompileEngine:
 
             # Recurse into child nodes
             for child in node.iter_child_nodes():
-                visit(child)
+                visit(child, scope)
 
         visit(ast)
         return refs

@@ -16,6 +16,7 @@ from colin.compiler.extensions.item_block import ItemBlockExtension
 from colin.compiler.extensions.llm_block import LLMBlockExtension
 from colin.compiler.extensions.section_block import SectionBlockExtension
 from colin.compiler.namespace import Namespace
+from colin.compiler.project_macros import bind_project_macros
 from colin.models import Ref
 from colin.providers.variable import _hash_value
 
@@ -193,5 +194,8 @@ def bind_context_to_environment(
     # LLM filters (pipe syntax: content | llm_extract('prompt'))
     env.filters["llm_extract"] = create_llm_extract_filter(colin.llm)
     env.filters["llm_classify"] = create_llm_classify_filter(colin.llm)
+
+    if context.config is not None:
+        bind_project_macros(env, context.config.project_root)
 
     return env
