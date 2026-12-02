@@ -17,30 +17,48 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Claude reads untrusted issue and PR text, so this job only gets a
+  # read-only token. It returns its label choice as structured output, and
+  # the apply-labels job validates and applies it with a write token.
   triage:
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
-      issues: write
-      pull-requests: write
+      issues: read
+      pull-requests: read
+    outputs:
+      labels: ${{ steps.claude.outputs.structured_output }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           repository: ${{ github.repository }}
           ref: ${{ github.event.repository.default_branch }}
+
+      - name: Read repository labels
+        id: repository-labels
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          labels=$(gh api --paginate --slurp "repos/$REPO/labels?per_page=100" \
+            | jq -c 'add | map({name, description})')
+          printf 'labels=%s\n' "$labels" >> "$GITHUB_OUTPUT"
 
       - name: Set triage prompt
         id: triage-prompt
         run: |
-          cat >> $GITHUB_OUTPUT << 'EOF'
+          cat >> "$GITHUB_OUTPUT" << 'EOF'
           PROMPT<<PROMPT_END
-          You're an issue triage assistant for Colin, a context compiler for AI agents. Your task is to analyze issues/PRs and apply appropriate labels.
+          You're an issue triage assistant for Colin, a context compiler for AI agents. Your task is to analyze issues/PRs and choose appropriate labels.
 
-          IMPORTANT: Your ONLY action should be to apply labels using mcp__github__update_issue. DO NOT post any comments.
+          Return the label names to add in the structured labels array. Use only labels described below that already exist in the repository.
+          Return an empty array if you cannot retrieve the item or cannot classify it.
 
           Issue/PR Information:
           - REPO: ${{ github.repository }}
@@ -49,13 +67,16 @@ jobs:
 
           TRIAGE PROCESS:
 
-          1. Retrieve issue/PR details using GitHub tools:
+          1. Read the available labels and descriptions in the repository:
+             ${{ steps.repository-labels.outputs.labels }}
+
+          2. Retrieve issue/PR details using GitHub tools:
              - mcp__github__get_issue: Get the issue/PR details
              - mcp__github__get_issue_comments: Read any discussion
              - mcp__github__get_pull_request_files: Get changed files for PRs
              - If the issue/PR mentions other issues (e.g., "fixes #123", "related to #456"), use mcp__github__get_issue to read those linked issues for additional context
 
-          2. Analyze and apply labels based on these guidelines:
+          3. Choose labels based on these guidelines:
 
           CORE CATEGORIES (apply EXACTLY ONE - these are mutually exclusive):
           - bug: Reports of broken functionality OR PRs that fix bugs
@@ -94,10 +115,6 @@ jobs:
           META LABELS (rarely needed):
           - dependencies: Only for dependabot PRs
           - ignore in release notes: Meta/workflow changes only
-
-          3. Apply selected labels:
-             Use mcp__github__update_issue to apply your selected labels
-             DO NOT post any comments
           PROMPT_END
           EOF
 
@@ -105,15 +122,66 @@ jobs:
         run: rm -rf ~/.claude/.locks ~/.local/state/claude/locks || true
 
       - name: Run Claude for Issue Triage
-        uses: anthropics/claude-code-action@v1
+        id: claude
+        uses: anthropics/claude-code-action@c84e279f859e2591391e95bd309286eb111c345f # v1.0.284
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
+          github_token: ${{ github.token }}
           prompt: ${{ steps.triage-prompt.outputs.PROMPT }}
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           allowed_non_write_users: "*"
           claude_args: |
-            --allowedTools mcp__github__get_issue,mcp__github__get_issue_comments,mcp__github__update_issue,mcp__github__get_pull_request_files
+            --allowedTools mcp__github__get_issue,mcp__github__get_issue_comments,mcp__github__get_pull_request_files
+            --json-schema '{"type":"object","properties":{"labels":{"type":"array","items":{"type":"string"},"maxItems":4}},"required":["labels"],"additionalProperties":false}'
           settings: |
             {
               "model": "claude-sonnet-4-5-20250929"
             }
+
+  apply-labels:
+    needs: triage
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+
+    steps:
+      - name: Apply triage labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number || inputs.issue_number }}
+          RESULT: ${{ needs.triage.outputs.labels }}
+        run: |
+          if [[ ! "$NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "::error::Issue or PR number must be numeric, got: $NUMBER"
+            exit 1
+          fi
+          existing=$(gh api --paginate --slurp "repos/$REPO/labels?per_page=100" \
+            | jq -c 'add | map(.name)')
+          labels=$(jq -er --argjson existing "$existing" '
+            ["bug", "enhancement", "feature", "documentation", "idea"] as $core
+            | ($core + [
+                "breaking change", "good first issue", "invalid", "cli", "compiler",
+                "provider", "tests", "dependencies", "ignore in release notes"
+              ]) as $allowed
+            | .labels
+            | if type != "array" then error("Expected a labels array") else unique end
+            | if length > 4 or any(.[]; . as $label |
+                ($allowed | index($label)) == null or ($existing | index($label)) == null)
+              then error("Invalid triage label selection") else . end
+            | if length > 0 and ([.[] | select(. as $label | $core | index($label))] | length) != 1
+              then error("Expected exactly one category") else . end
+            | join("\n")
+          ' <<< "$RESULT")
+          if [[ -z "$labels" ]]; then
+            echo "Claude returned no labels."
+            exit 0
+          fi
+          args=()
+          while IFS= read -r label; do
+            args+=(-f "labels[]=$label")
+          done <<< "$labels"
+          gh api --method POST "repos/$REPO/issues/$NUMBER/labels" "${args[@]}" > /dev/null
+          echo "Applied labels to #$NUMBER:"
+          printf '%s\n' "$labels"
