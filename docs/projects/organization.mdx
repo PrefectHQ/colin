@@ -13,6 +13,8 @@ A typical project looks like this:
 ```
 my-project/
 ├── colin.toml          # Project configuration
+├── macros/             # Optional shared Jinja macros
+│   └── formatting.md
 └── models/             # Source documents
     ├── company.md
     ├── products/
@@ -23,6 +25,10 @@ my-project/
 ```
 
 Colin discovers all `.md` files in `models/` recursively, compiles them in dependency order, and mirrors the directory structure into `output/`.
+
+Define reusable template functions in top-level `macros/*.md` files. Their public macros
+are available in every model without an import; macro files are shared source and produce
+no output documents. See [Project Macros](/projects/templating#project-macros).
 
 ## Configuration
 

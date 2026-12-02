@@ -66,6 +66,40 @@ name: Summary
 
 Colin extends standard Jinja filters with LLM-powered transformations like `extract()` for intelligent content processing. See the [LLM Provider](/providers/llm) documentation for details.
 
+## Project Macros
+
+Put reusable Jinja macros in `macros/*.md` beside `colin.toml`. Colin makes their public
+names available in every model without an explicit import:
+
+```jinja macros/formatting.md
+{% macro heading(title, level=2) -%}
+{{ '#' * level }} {{ title }}
+{%- endmacro %}
+```
+
+```jinja models/status.md
+{{ heading('Project Status') }}
+```
+
+Macros can call macros from other files and use the same `colin.*`, `vars`, `ref()` and
+`output()` globals as the calling model, including asynchronous providers and LLM blocks.
+Pass model-local variables as arguments. Names starting with `_` remain private helpers
+inside their own file. Duplicate public names and names that replace built-in globals
+such as `ref` or `range` raise an error.
+
+Only top-level `.md` files in `macros/` are loaded; subdirectories and other file types
+are ignored. Use macro definitions in these files: their surrounding text is not published.
+Projects without a macro directory and standalone rendering without a project work as before.
+
+Adding, editing, renaming or removing a macro file invalidates cached templated models,
+including `cache.policy: always`, because the library is shared template source. Unused
+macro changes also invalidate those models. Documents with `colin.template: false` keep
+their existing source-only caching.
+
+Literal `ref('model.md')` calls inside called public macros participate in compilation
+ordering. For references built dynamically from arguments, use `colin.depends_on` as
+described in [Dependencies](/projects/dependencies).
+
 ## Section Blocks
 
 Named sections mark parts of a document that other templates can reference independently. 
