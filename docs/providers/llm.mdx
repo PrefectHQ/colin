@@ -65,6 +65,14 @@ Named providers are accessed through their name:
 
 This lets you optimize cost and latency by routing simple tasks to faster, cheaper models while reserving capable models for complex work.
 
+Use the same namespace in a [multi-line LLM block](#llm-blocks):
+
+```jinja
+{% llm provider=colin.llm.fast %}
+Summarize this document: {{ ref('report').content }}
+{% endllm %}
+```
+
 ### Instructions
 
 Instructions act as system prompts, shaping how the LLM responds across all calls. Set them at the provider level:
@@ -211,6 +219,33 @@ Override the model for specific completions:
 Quick summary: {{ ref('data').content }}
 {% endllm %}
 ```
+
+### LLM Blocks
+
+`{% llm %}...{% endllm %}` renders its body, including refs and Jinja expressions,
+then passes that prompt to the selected provider's `complete()` function. Omitting
+`provider` uses the default LLM instance. Select a named instance with a namespace
+expression, such as `provider=colin.llm.fast`, rather than the string `"fast"`.
+
+| Argument | Behavior |
+| :------- | :------- |
+| `provider` | LLM namespace to call; omitted or `none` selects the default |
+| `model` | Override the selected provider's configured model |
+| `instructions` | Override that provider's system instructions for this call |
+| `_cache` | Set to `false` to bypass the call cache |
+| `_cache_id` | Explicit document-scoped position ID; generated from block position by default |
+
+```jinja
+{% llm provider=colin.llm.capable instructions='Be concise.' _cache_id='analysis' %}
+Compare these approaches:
+{{ ref('approach-a').content }}
+{{ ref('approach-b').content }}
+{% endllm %}
+```
+
+The chosen provider supplies its configured model and instructions, and its configuration
+is tracked for staleness. Its calls retain provider-specific caching and LLM-call records.
+An invalid namespace raises an error instead of silently calling the default provider.
 
 ## Caching
 
