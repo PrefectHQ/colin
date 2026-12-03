@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, cast
 
-from jinja2 import nodes
+from jinja2 import TemplateRuntimeError, nodes
 from jinja2.ext import Extension
+
+from colin.compiler.namespace import Namespace
 
 if TYPE_CHECKING:
     from jinja2 import Environment
@@ -111,6 +114,7 @@ class LLMBlockExtension(Extension):
 
     async def _render_llm(
         self,
+        provider: Namespace | None = None,
         model: str | None = None,
         id: str | None = None,  # noqa: A002 - using 'id' to match template syntax
         _cache_id: str | None = None,
@@ -122,6 +126,7 @@ class LLMBlockExtension(Extension):
         """Called during template rendering.
 
         Args:
+            provider: LLM namespace override (for example colin.llm.fast).
             model: LLM model name override.
             id: Alias for _cache_id (deprecated, use _cache_id).
             _cache_id: Optional custom cache ID.
@@ -143,7 +148,16 @@ class LLMBlockExtension(Extension):
 
         # Access the LLM namespace from the environment
         # This is attached by the compiler before rendering
-        llm_namespace = getattr(self.environment, "llm_namespace", None)
+        if provider is not None:
+            if not isinstance(provider, Namespace) or not callable(
+                getattr(provider, "complete", None)
+            ):
+                raise TemplateRuntimeError(
+                    "provider must be an LLM namespace, for example provider=colin.llm.fast"
+                )
+            llm_namespace = provider
+        else:
+            llm_namespace = getattr(self.environment, "llm_namespace", None)
 
         if llm_namespace is None:
             # No context available, return a placeholder
@@ -154,7 +168,8 @@ class LLMBlockExtension(Extension):
         effective_position_id = _cache_id or id or _position_id
 
         # Delegate to LLM provider's complete method
-        return await llm_namespace.complete(
+        complete = cast(Callable[..., Awaitable[str]], llm_namespace.complete)
+        return await complete(
             body_content,
             model=model,
             instructions=instructions,

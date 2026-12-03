@@ -66,6 +66,19 @@ name: Summary
 
 Colin extends standard Jinja filters with LLM-powered transformations like `extract()` for intelligent content processing. See the [LLM Provider](/providers/llm) documentation for details.
 
+### LLM Blocks
+
+Use a block for multi-line prompts containing refs and other template expressions:
+
+```jinja
+{% llm provider=colin.llm.fast %}
+Summarize {{ ref('report').content }} in one paragraph.
+{% endllm %}
+```
+
+Omit `provider` to use the default LLM. See [LLM Blocks](/providers/llm#llm-blocks)
+for named-provider configuration, model/instruction overrides and cache arguments.
+
 ## Section Blocks
 
 Named sections mark parts of a document that other templates can reference independently. 
