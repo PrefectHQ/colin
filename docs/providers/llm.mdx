@@ -227,7 +227,7 @@ If content or prompt changes, the cache misses and Colin makes a fresh call. Dur
 Force fresh LLM calls by cleaning the manifest:
 
 ```bash
-colin clean    # Removes manifest and cache
+colin clean --cache  # Resets the manifest and all cached compilation/LLM results
 colin run      # Full recompilation
 ```
 

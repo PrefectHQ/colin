@@ -31,6 +31,7 @@ from colin.api.project import (
     clean_output_directory,
     clean_project,
     find_project_file,
+    get_cache_files,
     get_stale_files,
     get_stale_files_by_project,
     get_stale_files_from_output,
@@ -985,6 +986,7 @@ def clean(
     directory: Path = Path("."),
     *,
     all: Annotated[bool, cyclopts.Parameter(name=["--all"])] = False,
+    cache: bool = False,
     yes: Annotated[bool, cyclopts.Parameter(name=["-y", "--yes"])] = False,
 ) -> None:
     """Remove stale files from a project or output directory.
@@ -998,6 +1000,7 @@ def clean(
     Args:
         directory: Directory to clean (default: current directory).
         all: When in a project, also clean .colin/compiled/.
+        cache: Also reset compiled artifacts and the internal manifest (project only).
         yes: Skip confirmation prompt.
     """
     target_dir = directory.resolve()
@@ -1021,7 +1024,11 @@ def clean(
         # Project mode: use project config
         config = load_project(project_file)
         output_dir = config.output_path
-        stale_files = get_stale_files(config, include_compiled=all)
+        stale_files = (
+            sorted(set(get_stale_files(config)) | set(get_cache_files(config)))
+            if cache
+            else get_stale_files(config, include_compiled=all)
+        )
 
         if not stale_files:
             console.print(f"[dim]Project:[/] {config.name}")
@@ -1036,7 +1043,8 @@ def clean(
                 sys.exit(1)
 
             print_project_info(project_file, config.name, output_dir)
-            console.print("[bold]Will remove stale files:[/]")
+            label = "files and cached state" if cache else "stale files"
+            console.print(f"[bold]Will remove {label}:[/]")
             for path in stale_files:
                 console.print(f"  [yellow]{format_path(path)}[/]")
             console.print()
@@ -1048,9 +1056,12 @@ def clean(
         if yes:
             print_project_info(project_file, config.name, output_dir)
 
-        removed = clean_project(config, all=all)
+        removed = clean_project(config, all=all, cache=cache)
 
     elif has_manifests:
+        if cache:
+            err_console.print("[red]Error:[/] --cache requires a project with colin.toml.")
+            sys.exit(1)
         # Output directory mode: clean using manifests, grouped by project
         stale_by_project = get_stale_files_by_project(target_dir)
 

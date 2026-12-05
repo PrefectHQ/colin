@@ -833,8 +833,6 @@ def get_stale_files(
     """
     output_dir = config.output_path
     compiled_dir = config.build_path / "compiled"
-    internal_manifest = load_manifest(config.manifest_path)
-
     stale: list[Path] = []
 
     # Check output/ for stale files using output manifests
@@ -844,6 +842,7 @@ def get_stale_files(
 
     # Optionally check .colin/compiled/ for stale files (uses internal manifest)
     if include_compiled and compiled_dir.exists():
+        internal_manifest = load_manifest(config.manifest_path)
         # Get all output paths from internal manifest
         all_output_paths: set[str] = set()
         for doc in internal_manifest.documents.values():
@@ -1057,7 +1056,20 @@ def get_stale_files_by_project(output_dir: Path) -> dict[str, list[Path]]:
     return result
 
 
-def clean_project(config: ProjectConfig, all: bool = False) -> list[Path]:
+def get_cache_files(config: ProjectConfig) -> list[Path]:
+    """List compiled artifacts and the configured internal manifest for a reset."""
+    compiled_dir = config.build_path / "compiled"
+    files = {config.manifest_path} if config.manifest_path.exists() else set()
+    if compiled_dir.is_symlink():
+        files.add(compiled_dir)
+    elif compiled_dir.exists():
+        files.update(
+            path for path in compiled_dir.rglob("*") if path.is_file() or path.is_symlink()
+        )
+    return sorted(files)
+
+
+def clean_project(config: ProjectConfig, all: bool = False, *, cache: bool = False) -> list[Path]:
     """Remove stale files from the project.
 
     Uses output manifests (.colin-manifest.json) for ownership tracking in the
@@ -1067,6 +1079,7 @@ def clean_project(config: ProjectConfig, all: bool = False) -> list[Path]:
         config: Project configuration.
         all: If True, remove stale files from both output/ and .colin/compiled/.
              If False (default), only remove stale files from output/.
+        cache: Also reset all compiled artifacts and the internal manifest, including LLM results.
 
     Returns:
         List of paths that were removed.
@@ -1074,8 +1087,10 @@ def clean_project(config: ProjectConfig, all: bool = False) -> list[Path]:
     removed: list[Path] = []
 
     # Get stale files from output/ (and optionally .colin/compiled/)
-    stale_files = get_stale_files(config, include_compiled=all)
-    for path in stale_files:
+    stale_files = set(get_stale_files(config, include_compiled=all and not cache))
+    if cache:
+        stale_files.update(get_cache_files(config))
+    for path in sorted(stale_files):
         path.unlink()
         removed.append(path)
 
@@ -1083,9 +1098,9 @@ def clean_project(config: ProjectConfig, all: bool = False) -> list[Path]:
     if config.output_path.exists():
         _remove_empty_dirs(config.output_path)
         _cleanup_empty_manifests(config.output_path)
-    if all:
+    if all or cache:
         compiled_dir = config.build_path / "compiled"
-        if compiled_dir.exists():
+        if compiled_dir.exists() and not compiled_dir.is_symlink():
             _remove_empty_dirs(compiled_dir)
 
     return sorted(removed)

@@ -161,7 +161,7 @@ scratch/
 temp-*
 ```
 
-### Include Cache
+### Clean Stale Compiled Files
 
 Use `--all` to also remove stale files from `.colin/compiled/`:
 
@@ -171,6 +171,19 @@ colin clean --all
 
 This checks both `output/` and `.colin/compiled/` for stale files. Your manifest and LLM call history remain intact—only orphaned compiled artifacts are removed.
 
+### Reset the Cache
+
+Use `--cache` from a project to remove all compiled artifacts and the configured internal manifest, including cached LLM results:
+
+```bash
+colin clean --cache
+colin run
+```
+
+This also cleans stale published files. Published documents and their output manifests remain; project configuration and other `.colin/` files remain. The next run recompiles every document and makes fresh LLM calls. Use this after a file rename leaves invalid cached dependencies, or when you need to reset cached results. Repeating the reset is safe.
+
+`--cache` requires a project with `colin.toml`. Output-only directories do not contain the project's compilation state. `--all` continues to remove only stale compiled files; it does not reset the manifest.
+
 ### Skip Confirmation
 
 Use `-y` or `--yes` to skip the confirmation prompt:
@@ -178,6 +191,7 @@ Use `-y` or `--yes` to skip the confirmation prompt:
 ```bash
 colin clean -y
 colin clean --all -y
+colin clean --cache -y
 ```
 
 ### Auto-Clean

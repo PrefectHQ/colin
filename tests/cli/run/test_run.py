@@ -4,6 +4,8 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 from tests.cli.conftest import strip_ansi
 
 
@@ -407,3 +409,58 @@ def test_update_cli_vars_override_stored(
     manifest_path = project_output / ".colin-manifest.json"
     manifest = json.loads(manifest_path.read_text())
     assert manifest.get("vars", {}).get("test_var") == "new_value"
+
+
+@pytest.mark.parametrize("all_flag", [[], ["--all"]])
+def test_clean_cache_resets_compilation_and_preserves_outputs(
+    test_project: Path, mock_agent, cli: Callable[..., None], all_flag: list[str]
+):
+    cli("run", "--quiet")
+    colin_dir = test_project / ".colin"
+    manifest = colin_dir / "manifest.json"
+    output = test_project / "output" / "greeting.md"
+    published = output.read_bytes()
+    extra = colin_dir / "settings.json"
+    extra.write_text("keep")
+
+    cli("clean", "--cache", *all_flag, "--yes")
+
+    assert not manifest.exists()
+    assert not list((colin_dir / "compiled").rglob("*.md"))
+    assert output.read_bytes() == published
+    assert extra.read_text() == "keep"
+    cli("clean", "--cache", "--yes")  # Repeating the reset is harmless.
+    cli("run", "--quiet")
+    assert manifest.exists()
+    assert (colin_dir / "compiled" / "greeting.md").exists()
+    assert output.read_bytes() == published
+
+
+def test_clean_cache_requires_confirmation(
+    test_project: Path, mock_agent, cli: Callable[..., None], monkeypatch, capsys
+):
+    cli("run", "--quiet")
+    manifest = test_project / ".colin" / "manifest.json"
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    with pytest.raises(SystemExit) as exc:
+        cli("clean", "--cache")
+    assert exc.value.code == 1
+    assert "Confirmation required" in strip_ansi(capsys.readouterr().err)
+    assert manifest.exists()
+
+
+def test_clean_cache_rejects_output_only_directory(
+    test_project: Path, mock_agent, cli: Callable[..., None], tmp_path: Path, monkeypatch, capsys
+):
+    output = tmp_path / "standalone"
+    output.mkdir()
+    manifest = output / ".colin-manifest.json"
+    manifest.write_text('{"files": {}}')
+    monkeypatch.chdir(output)
+    # The output must be outside any project, including its parent.
+    (test_project / "colin.toml").unlink()
+    with pytest.raises(SystemExit) as exc:
+        cli("clean", "--cache", "--yes")
+    assert exc.value.code == 1
+    assert manifest.exists()
+    assert "--cache requires a project" in strip_ansi(capsys.readouterr().err)
