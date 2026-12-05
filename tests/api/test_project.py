@@ -1,5 +1,6 @@
 """Tests for project configuration parsing."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -1014,3 +1015,61 @@ target = "nonexistent-target"
 
         with pytest.raises(ValueError, match="Unknown output target"):
             load_project(config_file)
+
+
+@pytest.mark.parametrize("manifest_name", [".colin/manifest.json", "state/custom.json"])
+def test_clean_cache_uses_configured_manifest(tmp_path: Path, manifest_name: str) -> None:
+    config_file = tmp_path / "colin.toml"
+    config_file.write_text(f'[project]\nname = "test"\nmanifest-path = "{manifest_name}"')
+    config = load_project(config_file)
+    config.manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    config.manifest_path.write_text("invalid JSON may also need a reset")
+    compiled = config.build_path / "compiled" / "nested" / "model.md"
+    compiled.parent.mkdir(parents=True)
+    compiled.write_text("cached")
+    unrelated = config.build_path / "keep.txt"
+    unrelated.write_text("keep")
+
+    removed = clean_project(config, cache=True)
+
+    assert removed == sorted([compiled, config.manifest_path])
+    assert not config.manifest_path.exists()
+    assert not compiled.exists()
+    assert unrelated.read_text() == "keep"
+
+
+def test_clean_cache_unlinks_compiled_symlink_without_deleting_target(tmp_path: Path) -> None:
+    config_file = tmp_path / "colin.toml"
+    config_file.write_text('[project]\nname = "test"')
+    config = load_project(config_file)
+    elsewhere = tmp_path / "shared"
+    elsewhere.mkdir()
+    protected = elsewhere / "model.md"
+    protected.write_text("shared")
+    config.build_path.mkdir()
+    compiled = config.build_path / "compiled"
+    compiled.symlink_to(elsewhere, target_is_directory=True)
+
+    assert clean_project(config, cache=True) == [compiled]
+    assert not compiled.is_symlink()
+    assert protected.read_text() == "shared"
+
+
+def test_clean_cache_respects_other_project_output_scope(tmp_path: Path) -> None:
+    config_file = tmp_path / "colin.toml"
+    config_file.write_text('[project]\nname = "ours"')
+    config = load_project(config_file)
+    other = config.output_path / "other"
+    other.mkdir(parents=True)
+    (other / ".colin-manifest.json").write_text(
+        json.dumps({"project_name": "other", "files": {"tracked.md": "hash"}})
+    )
+    stale = other / "orphan.md"
+    stale.write_text("belongs to another project")
+    config.build_path.mkdir()
+    config.manifest_path.write_text("broken cache")
+
+    clean_project(config, cache=True)
+
+    assert stale.read_text() == "belongs to another project"
+    assert not config.manifest_path.exists()

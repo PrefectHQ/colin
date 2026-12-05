@@ -173,13 +173,13 @@ Compiled documents are plain Markdown with all Jinja templating resolved and LLM
 
 ### Cleaning Up
 
-Remove all compiled outputs with:
+Remove stale published files with:
 
 ```bash
 colin clean
 ```
 
-This deletes the entire `output/` directory. The next `colin run` performs a full recompilation.
+Published documents remain. To reset compilation state and cached LLM results while keeping published documents, use `colin clean --cache`. The next `colin run` performs a full recompilation.
 
 ## Finding the Project
 
