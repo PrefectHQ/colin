@@ -25,6 +25,7 @@ _PROVIDER_CLASSES: dict[str, type[Provider] | str] = {
     "mcp": "colin.providers.mcp:MCPProvider",  # Lazy import to avoid circular dependency
     "notion": "colin.providers.notion:NotionProvider",  # Lazy import
     "s3": "colin.providers.s3:S3Provider",  # Lazy import
+    "sqlite": "colin.providers.sqlite:SQLiteProvider",  # Lazy import
 }
 
 

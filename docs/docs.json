@@ -71,7 +71,8 @@
               "providers/mcp",
               "providers/notion",
               "providers/llm",
-              "providers/s3"
+              "providers/s3",
+              "providers/sqlite"
             ]
           },
           {
