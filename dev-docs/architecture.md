@@ -80,6 +80,7 @@ src/colin/
 │   ├── namespace.py      # Template namespace binding
 │   ├── mcp.py            # MCP provider
 │   ├── llm.py            # LLM provider functions
+│   ├── sqlite.py         # Read-only SQLite queries and schema resources
 │   ├── project.py        # project:// provider
 │   └── storage/          # Storage providers (read+write)
 ├── renders/              # Renderers (markdown/json/yaml)
@@ -423,6 +424,10 @@ Providers can contribute template functions via `Provider.get_functions()`. Thes
 ```
 
 Provider functions return `Resource` objects (content + ref + version). Resources are tracked via `ref_versions` for version-based staleness detection.
+
+### SQLite Query Resources
+
+The configured `sqlite` provider runs each query on a short-lived, read-only SQLite connection in a worker thread. An authorizer denies write operations, attachments, PRAGMAs and extension loading. Results carry columns and row arrays as JSON; tracked refs replay the query and hash its content. Named value bindings and provider config hashes are preserved in the existing Ref/manifest flow. See [ADR 024](ADRs/024-read-only-sqlite-provider.md).
 
 ## MVP Limitations
 

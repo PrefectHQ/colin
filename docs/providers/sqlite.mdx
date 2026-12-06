@@ -1,0 +1,58 @@
+---
+title: SQLite Provider
+sidebarTitle: SQLite
+icon: database
+---
+
+Query an existing local SQLite database to include reports or reference data in agent context. The provider uses Python's standard library and needs no extra package. It supports SQLite files; PostgreSQL and MySQL connections are not supported.
+
+## Configure a Database
+
+```toml colin.toml
+[[providers.sqlite]]
+name = "reports"
+database = "/data/reporting.sqlite"
+max_rows = 1000
+```
+
+`database` is required. Paths expand `~`; relative filenames resolve from the process working directory, so an absolute path is useful when running Colin from different locations. The database must already exist. `max_rows` must be positive and defaults to 1000; a larger result raises an error instead of being silently truncated.
+
+Omit `name` for a default provider, available as `colin.sqlite.query(...)`. Named providers use `colin.sqlite.reports.query(...)`.
+
+## Query with Parameters
+
+```markdown
+{{ colin.sqlite.reports.query(
+    "SELECT id, name FROM customers WHERE region = :region ORDER BY id",
+    parameters={"region": "EU"}
+).content }}
+```
+
+Use named parameters for values. Parameters accept strings, numbers and null; SQL identifiers are part of the SQL statement. Each result is JSON with parallel `columns` and `rows` arrays, preserving duplicate column labels:
+
+```json
+{"columns": ["id", "name"], "rows": [[1, "Example customer"]]}
+```
+
+SELECT, VALUES and read-only CTEs work. Writes, schema changes, temporary-table creation, PRAGMAs, extension loading and database attachments are denied. Each query opens a connection in read-only mode, applies a SQLite authorizer and closes the connection when finished, including on errors. Queries run in a worker thread. The row limit bounds the result size, not query execution time.
+
+BLOB values need an explicit SQL conversion, such as `hex(data)`. Non-finite numeric results are not valid JSON and raise an error. Empty results retain their column names and return `rows: []`.
+
+## Read Schema Information
+
+```markdown
+{{ colin.sqlite.reports.schema().content }}
+{{ colin.sqlite.reports.schema("customers").content }}
+```
+
+`schema()` returns user table/view names, types and their CREATE statements as JSON columns/rows. The optional argument matches an exact name and is bound as a value.
+
+## Track Changes
+
+A query is ephemeral by default. Wrap the resource in `ref()` to recompile a dependent document when its result changes:
+
+```markdown
+{{ ref(colin.sqlite.reports.query("SELECT id, name FROM customers ORDER BY id")).content }}
+```
+
+You can also pass `watch=True` to `query()` or `schema()`. Tracking re-executes the saved query and compares its result hash on subsequent runs. Use an explicit ORDER BY when row order matters; nondeterministic SQL expressions can make a result change on every check. Database configuration changes also invalidate tracked dependencies.
