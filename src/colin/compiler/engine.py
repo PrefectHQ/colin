@@ -64,6 +64,8 @@ class CompileEngine:
         force: bool = False,
         ephemeral: bool = False,
         vars: dict[str, str] | None = None,
+        select: list[str] | None = None,
+        clean_output: bool = False,
     ) -> None:
         """Initialize the compile engine.
 
@@ -74,14 +76,23 @@ class CompileEngine:
             force: Force recompile (ignore existing manifest).
             ephemeral: Don't write to .colin/ directory (for testing, CI, one-off runs).
             vars: CLI-provided variable overrides (key=value parsed to dict).
+            select: Source filenames relative to model-path, with required dependencies.
+            clean_output: Remove this project's other published outputs after success.
         """
         self.config = config
         self.artifact_storage = artifact_storage
         self.state = state
         self.ephemeral = ephemeral
         self.graph = DependencyGraph()
-        # Load manifest from config path (or empty if force/not exists)
-        self.manifest = Manifest() if force else self._load_manifest()
+        self._selectors = select or None
+        self.selected_uris: set[str] | None = None
+        self._force = force
+        self._clean_output = clean_output
+        # A partial forced run must retain unrelated documents and provider cache.
+        self.manifest = Manifest() if force and not self._selectors else self._load_manifest()
+        self._preserved_cache = dict(self.manifest.cache) if force and self._selectors else {}
+        if force and self._selectors:
+            self.manifest.cache = {}
 
         # Variable provider resolves project variables from CLI/env/defaults
         self._variable_provider = VariableProvider(
@@ -151,6 +162,9 @@ class CompileEngine:
         Returns:
             Tuple of (is_stale, reason_string).
         """
+        if self._force:
+            return (True, "forced")
+
         policy = doc.frontmatter.colin.cache.policy
         doc_meta = self.manifest.get_document(doc.uri)
 
@@ -282,14 +296,33 @@ class CompileEngine:
         # Prune manifest entries for removed source files
         current_uris = {doc.uri for doc in documents}
         removed_uris = set(self.manifest.documents.keys()) - current_uris
-        for uri in removed_uris:
-            del self.manifest.documents[uri]
+        if self._selectors is None:
+            for uri in removed_uris:
+                del self.manifest.documents[uri]
 
         # Phase 2: Build dependency graph from refs
         self._build_dependency_graph(documents)
 
         # Phase 3: Topological sort
         uris = {doc.uri for doc in documents}
+        if self._selectors is not None:
+            roots = {
+                f"project://{Path(name.removeprefix('project://')).as_posix()}"
+                for name in self._selectors
+            }
+            unknown = roots - uris
+            if unknown:
+                raise ValueError(f"Unknown selected model(s): {', '.join(sorted(unknown))}")
+            selected: set[str] = set()
+            pending = list(roots)
+            while pending:
+                uri = pending.pop()
+                if uri in selected:
+                    continue
+                selected.add(uri)
+                pending.extend(dep for dep in self.graph.get_dependencies(uri) if dep in uris)
+            uris = selected
+            self.selected_uris = selected
         compile_order = self.graph.topological_sort(uris)
 
         # Phase 4: Add all documents to state (if tracking)
@@ -397,9 +430,12 @@ class CompileEngine:
         self.manifest.compiled_at = datetime.now(timezone.utc)
 
         # Prune unused cache entries (keeps only entries used in this run)
-        unused_keys = set(self.manifest.cache.keys()) - used_cache_keys
-        for key in unused_keys:
-            del self.manifest.cache[key]
+        if self._selectors is None:
+            unused_keys = set(self.manifest.cache.keys()) - used_cache_keys
+            for key in unused_keys:
+                del self.manifest.cache[key]
+        else:
+            self.manifest.cache = {**self._preserved_cache, **self.manifest.cache}
 
         # Publish public outputs to output/
         await self._publish_outputs(compiled_outputs=compiled_outputs)
@@ -829,6 +865,56 @@ class CompileEngine:
         )
         self.manifest.set_document(doc.uri, meta)
 
+    def _publication_documents(self) -> dict[str, DocumentMeta]:
+        """Documents evaluated this run, including cached dependencies."""
+        if self.selected_uris is None:
+            return self.manifest.documents
+        return {
+            uri: meta for uri, meta in self.manifest.documents.items() if uri in self.selected_uris
+        }
+
+    def _clean_selected_outputs(self) -> None:
+        """Remove only previously published files owned by this exact project."""
+        root = self.config.output_path.resolve()
+        keep: set[str] = set()
+        for meta in self._publication_documents().values():
+            if meta.is_published and meta.output_path:
+                keep.add(meta.output_path)
+            for path, file_meta in meta.file_outputs.items():
+                should_publish = (
+                    file_meta.publish if file_meta.publish is not None else meta.is_published
+                )
+                if should_publish:
+                    keep.add(path)
+        for manifest_path in list(root.rglob(".colin-manifest.json")):
+            try:
+                data = json.loads(manifest_path.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict) or data.get("project_config") != str(
+                self.config.project_root / "colin.toml"
+            ):
+                continue
+            files = data.get("files", {})
+            if not isinstance(files, dict):
+                continue
+            for name in files:
+                path = manifest_path.parent / name
+                resolved = path.resolve()
+                if not resolved.is_relative_to(root) or path.is_symlink():
+                    continue
+                # A nested ownership manifest takes precedence over its parent.
+                if any(
+                    (parent / ".colin-manifest.json").exists()
+                    for parent in path.parents
+                    if parent != manifest_path.parent
+                    and parent.is_relative_to(manifest_path.parent)
+                ):
+                    continue
+                if resolved.relative_to(root).as_posix() not in keep and path.is_file():
+                    path.unlink()
+            manifest_path.unlink()
+
     async def _publish_outputs(
         self,
         *,
@@ -840,20 +926,22 @@ class CompileEngine:
         Prefers in-memory compiled_outputs (freshly compiled this run) over
         cached files on disk to ensure ephemeral mode publishes fresh content.
 
-        Note: This method only writes/overwrites files, never deletes. Use
-        `colin clean` to remove output directory before a fresh build.
+        Selective clean_output runs first remove this project's previous
+        generated files outside the selected graph. Other runs are additive.
 
         Args:
             compiled_outputs: In-memory compiled docs, preferred over disk cache.
         """
         output_path = self.config.output_path
+        if self.selected_uris is not None and self._clean_output and not self.ephemeral:
+            self._clean_selected_outputs()
 
-        # Create output directory (never delete - use `colin clean` for that)
+        # Create output directory after optional ownership-scoped cleanup
         output_path.mkdir(parents=True, exist_ok=True)
 
         # Copy public files from .colin/compiled/ to output/
         build_compiled = self.config.build_path / "compiled"
-        for doc_meta in self.manifest.documents.values():
+        for doc_meta in self._publication_documents().values():
             # Publish main output if document is published
             if doc_meta.is_published and doc_meta.output_path is not None:
                 src = build_compiled / doc_meta.output_path
@@ -913,7 +1001,8 @@ class CompileEngine:
 
         # Collect all published file paths with their content hashes
         published_files: dict[str, str] = {}  # path -> hash
-        for doc_meta in self.manifest.documents.values():
+        ownership = self._publication_documents() if self._clean_output else self.manifest.documents
+        for doc_meta in ownership.values():
             if doc_meta.is_published and doc_meta.output_path:
                 # Get hash from in-memory if available, else from manifest
                 if compiled_outputs and doc_meta.output_path in compiled_outputs:

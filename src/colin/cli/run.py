@@ -226,6 +226,8 @@ async def _compile_with_progress(
     state: CompilationState | None = None,
     config_vars: dict[str, VarConfig] | None = None,
     model_path: Path | None = None,
+    select: list[str] | None = None,
+    clean_output: bool = False,
 ) -> CompileResult:
     """Compile project with live progress display.
 
@@ -290,6 +292,8 @@ async def _compile_with_progress(
                 ephemeral=ephemeral,
                 vars=vars,
                 state=state,
+                select=select,
+                clean_output=clean_output,
             )
         )
         while not task.done():
@@ -319,7 +323,9 @@ async def _compile_with_progress(
 
     # Collect all published outputs from manifest (includes cached)
     all_outputs: list[tuple[str, bool]] = []  # (path, is_new)
-    for doc_meta in result.manifest.documents.values():
+    for uri, doc_meta in result.manifest.documents.items():
+        if result.selected_uris is not None and uri not in result.selected_uris:
+            continue
         if doc_meta.is_published and doc_meta.output_path:
             is_new = doc_meta.output_path in recompiled_outputs
             all_outputs.append((doc_meta.output_path, is_new))
@@ -394,6 +400,7 @@ async def run(
     project: Path = Path("."),
     *,
     output: Annotated[Path | None, cyclopts.Parameter(name=["-o", "--output"])] = None,
+    select: Annotated[list[str], cyclopts.Parameter(name=["-s", "--select"])] = [],
     no_cache: Annotated[bool, cyclopts.Parameter(name=["--no-cache"])] = False,
     no_clean: Annotated[bool, cyclopts.Parameter(name=["--no-clean"])] = False,
     ephemeral: Annotated[bool, cyclopts.Parameter(name=["--ephemeral"])] = False,
@@ -401,12 +408,13 @@ async def run(
     no_banner: Annotated[bool, cyclopts.Parameter(name=["--no-banner"])] = False,
     var: Annotated[list[str], cyclopts.Parameter(name=["--var"])] = [],
 ) -> None:
-    """Compile and run all models.
+    """Compile models and their required dependencies.
 
     Args:
         project: Project directory (default: current directory).
         output: Override output directory (default: from colin.toml).
-        no_cache: Ignore cached results and recompile all documents.
+        select: Compile selected source filenames and their dependencies (repeatable).
+        no_cache: Recompile selected documents and upstreams, or all documents without select.
         no_clean: Skip automatic removal of stale output files.
         ephemeral: Don't write to .colin/ directory (for testing, CI, one-off runs).
         quiet: Hide progress display, show only final results.
@@ -450,10 +458,12 @@ async def run(
                 ephemeral=ephemeral,
                 state=state,
                 vars=vars_dict,
+                select=select or None,
+                clean_output=bool(select) and not no_clean and output is None,
             )
             assert isinstance(result, CompileResult)
             # Auto-clean stale output files (unless --no-clean or custom output)
-            if output is None and not no_clean:
+            if output is None and not no_clean and not (select and ephemeral):
                 stale_files = get_stale_files(config)
                 if stale_files:
                     removed = clean_project(config)
@@ -480,11 +490,13 @@ async def run(
             state=state,
             config_vars=config.vars,
             model_path=config.model_path,
+            select=select or None,
+            clean_output=bool(select) and not no_clean and output is None,
         )
         assert isinstance(result, CompileResult)
 
         # Auto-clean stale output files (unless --no-clean or custom output)
-        if output is None and not no_clean:
+        if output is None and not no_clean and not (select and ephemeral):
             stale_files = get_stale_files(config)
             if stale_files:
                 removed = clean_project(config)

@@ -107,6 +107,12 @@ src/colin/
 13. **Update manifest** - Record output_path, hashes, refs, LLM calls, file_outputs
 14. **Publish** - Copy non-private outputs from `.colin/compiled/` to `output/` (respects per-file publish settings)
 
+### Selective Compilation
+
+`compile_project(select=[...])` resolves source filenames to a dependency-graph closure after discovery. Compilation and publication use only that closure, including cached dependencies. Partial runs merge document updates and preserve unrelated artifacts/provider cache; a forced partial run bypasses its provider cache and then merges the new entries back. Full-run pruning is unchanged.
+
+The API is additive by default. With `clean_output=True`, successful selective publication removes only old generated files listed in ownership manifests for this exact project configuration, respecting nested ownership and output-root boundaries. The CLI enables this for normal selective runs; `--no-clean`, custom outputs and ephemeral mode preserve existing files. See [ADR 025](ADRs/025-selective-compilation.md).
+
 ### ref() Call Flow
 
 The `ref()` function works uniformly on all Resource types. **Project refs require the target to be compiled first** (via dependency ordering or `depends_on` hints):

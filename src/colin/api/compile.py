@@ -28,15 +28,18 @@ class CompileResult:
         self,
         compiled: list[CompiledDocument],
         manifest: Manifest,
+        selected_uris: set[str] | None = None,
     ) -> None:
         """Initialize compile result.
 
         Args:
             compiled: List of compiled documents.
             manifest: Updated manifest.
+            selected_uris: Evaluated graph for partial runs; None means the full project.
         """
         self.compiled = compiled
         self.manifest = manifest
+        self.selected_uris = selected_uris
 
     @property
     def total_llm_calls(self) -> int:
@@ -57,11 +60,14 @@ async def compile_project(
     ephemeral: bool = False,
     state: CompilationState | None = None,
     vars: dict[str, str] | None = None,
+    select: list[str] | None = None,
+    clean_output: bool = False,
 ) -> CompileResult:
-    """Compile all documents in a project.
+    """Compile a project or a selected source dependency graph.
 
-    Note: This function only writes/overwrites files, never deletes. Use
-    `colin clean` to remove the output directory before a fresh build.
+    By default this function only writes/overwrites files. With select and
+    clean_output=True it also removes previously published, unselected files
+    owned by this project, after successful compilation.
 
     Args:
         project_dir: Project directory (must contain colin.toml).
@@ -70,6 +76,8 @@ async def compile_project(
         ephemeral: Don't write to .colin/ directory (for testing, CI, one-off runs).
         state: Optional compilation state for progress tracking.
         vars: CLI-provided variable overrides (key=value parsed to dict).
+        select: Source filenames relative to model-path; include their dependencies.
+        clean_output: Remove this project's other published files in a selective run.
 
     Returns:
         CompileResult with compiled documents and manifest.
@@ -121,6 +129,8 @@ async def compile_project(
         force=force,
         ephemeral=ephemeral,
         vars=vars,
+        select=select,
+        clean_output=clean_output,
     )
 
     compiled = await engine.compile_all()
@@ -129,4 +139,6 @@ async def compile_project(
     if not ephemeral:
         _save_manifest(config.manifest_path, engine.manifest)
 
-    return CompileResult(compiled=compiled, manifest=engine.manifest)
+    return CompileResult(
+        compiled=compiled, manifest=engine.manifest, selected_uris=engine.selected_uris
+    )

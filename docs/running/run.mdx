@@ -63,9 +63,27 @@ Here, `context/team-health.md` had a cached LLM result, while `skills/status-age
 
 ## Flags
 
+### Select Models
+
+Use repeatable `-s` / `--select` flags to build specific source files and their required upstream dependencies:
+
+```bash
+colin run -s report.md
+colin run -s report.md --select skills/helper.md
+colin run -s report.md --no-clean
+```
+
+Filenames are relative to the configured model directory (usually `models/`), including `.md`. Each selection includes transitive static `ref()` dependencies and frontmatter `depends_on` hints. Use `depends_on` for dynamic project refs that cannot be discovered from the template. Globs, tags and project selectors are not supported.
+
+Only this graph is compiled, using cache hits when possible. Its public documents and published `{% file %}` outputs are copied to the output directory; private helpers stay in `.colin/compiled/`. Other compiled artifacts, manifest entries and provider-cache entries are preserved for later runs.
+
+By default, a selective run removes this project's previously published files outside the selected graph after compilation succeeds. Use `--no-clean` for additive publication. Custom `--output` directories and `--ephemeral` runs also keep existing outputs. Unknown selections or compilation failures do not remove the previous publication.
+
+`--no-cache` rebuilds the entire selected graph, including upstreams and their LLM calls, while retaining unrelated build state. Forcing only the selected root while freezing its upstreams is not supported. Without `--select`, `colin run` and `colin update` continue to process the full project.
+
 ### No Cache
 
-The `--no-cache` flag ignores cached results and recompiles everything:
+The `--no-cache` flag ignores cached results and recompiles everything, or just the selected dependency graph when combined with `--select`:
 
 ```bash
 colin run --no-cache
